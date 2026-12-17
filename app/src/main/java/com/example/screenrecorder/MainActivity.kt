@@ -1,0 +1,119 @@
+package com.example.screenrecorder
+
+import android.os.Bundle
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Toast
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+data class RecordingConfig(
+    val resolution: String, val bitrate: Int, val fps: Int,
+    val orientation: String, val sound: String, val area: String,
+    val fixed: Boolean, val lockEnd: Boolean, val touches: Boolean
+)
+
+class MainActivity : ComponentActivity() {
+    private var treeUri: Uri? = null
+    private var pendingConfig: RecordingConfig? = null
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        treeUri = it
+        it?.let { uri -> contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+    }
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = treeUri; val config = pendingConfig
+        if (result.resultCode == Activity.RESULT_OK && uri != null && config != null) {
+            val service = Intent(this, RecordingService::class.java).apply {
+                putExtra(RecordingService.EXTRA_RESULT, result.resultCode); putExtra(RecordingService.EXTRA_DATA, result.data)
+                putExtra(RecordingService.EXTRA_TREE, uri.toString()); putExtra(RecordingService.EXTRA_WIDTH, config.resolution)
+                putExtra(RecordingService.EXTRA_BITRATE, config.bitrate); putExtra(RecordingService.EXTRA_FPS, config.fps)
+                putExtra(RecordingService.EXTRA_ORIENTATION, config.orientation); putExtra(RecordingService.EXTRA_SOUND, config.sound)
+                putExtra(RecordingService.EXTRA_LOCK_END, config.lockEnd)
+            }
+            startForegroundService(service); Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { RecorderApp({ requestRecording(it) }, { folderPicker.launch(null) }) } }
+    private fun requestRecording(config: RecordingConfig) {
+        pendingConfig = config
+        if (treeUri == null) { folderPicker.launch(null); return }
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(manager.createScreenCaptureIntent())
+    }
+}
+
+@Composable
+fun RecorderApp(onRecord: (RecordingConfig) -> Unit, onChooseFolder: () -> Unit) {
+    var resolution by remember { mutableStateOf("720p") }
+    var bitrate by remember { mutableStateOf("8 Mbps") }
+    var fps by remember { mutableStateOf("30 fps") }
+    var orientation by remember { mutableStateOf("Auto") }
+    var sound by remember { mutableStateOf("No sound") }
+    var area by remember { mutableStateOf("Full screen") }
+    var fixed by remember { mutableStateOf(true) }
+    var lockEnd by remember { mutableStateOf(true) }
+    var touches by remember { mutableStateOf(false) }
+    var navigation by remember { mutableStateOf(false) }
+    var back by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf("No folder selected") }
+
+    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF1689E8))) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 24.dp)) {
+            Text("‹", style = MaterialTheme.typography.headlineLarge)
+            Text("Screen Recorder", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Normal)
+            Spacer(Modifier.height(28.dp)); Section("RECORDING PARAMETERS")
+            Setting("Resolution", "Videos with higher resolution look sharper", resolution, listOf("480p", "720p", "1080p")) { resolution = it }
+            Setting("Video quality", "Higher quality means bigger file size", bitrate, listOf("4 Mbps","8 Mbps","16 Mbps","24 Mbps","32 Mbps","64 Mbps","100 Mbps")) { bitrate = it }
+            Setting("Orientation", "Orientation of recorded videos", orientation, listOf("Auto", "Portrait", "Landscape")) { orientation = it }
+            Setting("Sound source", "System sounds or microphone", sound, listOf("No sound", "Device sound", "Microphone", "Device sound + microphone")) { sound = it }
+            Setting("Frame rate", "Higher frame rates reduce motion blur", fps, listOf("15 fps", "24 fps", "30 fps")) { fps = it }
+            Setting("Area", "Choose what part of the screen to record", area, listOf("Full screen", "Custom area")) { area = it }
+            Toggle("Fixed frame rate", "Recording with a fixed frame rate improves playback", fixed) { fixed = it }
+            Divider(Modifier.padding(vertical = 18.dp)); Section("RECORDING OPTIONS")
+            Toggle("Lock screen to end", "End recording and save video when the screen is locked", lockEnd) { lockEnd = it }
+            Toggle("Show touch gestures", "Visualize gestures using a white dot", touches) { touches = it }
+            Toggle("Visualize navigation buttons", "Show prompts when pressing Home, Menu, and Back buttons", navigation) { navigation = it }
+            Toggle("Go back to Screen Recorder", "Open Screen Recorder's start page after you stop recording", back) { back = it }
+            Divider(Modifier.padding(vertical = 18.dp))
+            Text("SAVE LOCATION", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+            Text(folder, Modifier.padding(vertical = 8.dp), color = Color.Gray)
+            OutlinedButton(onClick = { onChooseFolder(); folder = "Folder selected" }) { Text("Choose folder") }
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { onRecord(RecordingConfig(resolution, bitrate.removeSuffix(" Mbps").toInt() * 1_000_000, fps.removeSuffix(" fps").toInt(), orientation, sound, area, fixed, lockEnd, touches)) }, Modifier.fillMaxWidth().height(52.dp)) { Text("RECORD") }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable fun Section(text: String) { Text(text, style = MaterialTheme.typography.labelMedium, color = Color.Gray) }
+
+@Composable fun Setting(title: String, description: String, value: String, values: List<String>, onChange: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(description, color = Color.Gray, style = MaterialTheme.typography.bodyMedium) }
+            TextButton(onClick = { expanded = true }) { Text(value, color = Color.Gray) }
+        }
+        DropdownMenu(expanded, { expanded = false }) { values.forEach { DropdownMenuItem(text = { Text(it) }, onClick = { onChange(it); expanded = false }) } }
+    }
+}
+
+@Composable fun Toggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(description, color = Color.Gray, style = MaterialTheme.typography.bodyMedium) }
+        Switch(checked, onChange)
+    }
+}
