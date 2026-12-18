@@ -25,6 +25,7 @@ class RecordingService : Service() {
     private var recordingStarted = false
     private var outputUri: Uri? = null
     private var startupFailed = false
+    private var startupStage = "starting"
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             stopSelf()
@@ -81,23 +82,28 @@ class RecordingService : Service() {
             } else if (Build.VERSION.SDK_INT >= 29) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             } else 0
+            startupStage = "starting foreground service"
             startForeground(NOTIFICATION_ID, notification("Starting"), foregroundType)
+            startupStage = "creating MediaProjection"
             val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             projection = projectionManager.getMediaProjection(result, data)
                 ?: error("MediaProjection was not granted")
             projection!!.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+            startupStage = "calculating output size"
             val dm = resources.displayMetrics
-            val target = intent.getStringExtra(EXTRA_WIDTH) ?: "720p"
+            val target = input.getStringExtra(EXTRA_WIDTH) ?: "720p"
             val targetHeight = when (target) { "480p" -> 480; "1080p" -> 1080; else -> 720 }
             val scale = targetHeight.toFloat() / dm.heightPixels.toFloat()
             val width = ((dm.widthPixels * scale).toInt() / 2) * 2
             val height = (targetHeight / 2) * 2
             val density = dm.densityDpi
+            startupStage = "creating output file"
             val uri = createVideoUri(Uri.parse(tree))
                 ?: error("Could not create a video in the selected folder")
             outputUri = uri
+            startupStage = "configuring MediaRecorder"
             recorder = MediaRecorder().apply {
-                val audioMode = intent.getStringExtra(EXTRA_SOUND) ?: "No sound"
+                val audioMode = input.getStringExtra(EXTRA_SOUND) ?: "No sound"
                 if (audioMode == "Microphone" || audioMode == "Device sound + microphone") {
                     setAudioSource(MediaRecorder.AudioSource.MIC)
                 }
@@ -105,17 +111,21 @@ class RecordingService : Service() {
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 if (audioMode == "Microphone") setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setVideoEncodingBitRate(intent.getIntExtra(EXTRA_BITRATE, 8_000_000))
-                setVideoFrameRate(intent.getIntExtra(EXTRA_FPS, 30))
+                setVideoEncodingBitRate(input.getIntExtra(EXTRA_BITRATE, 8_000_000))
+                setVideoFrameRate(input.getIntExtra(EXTRA_FPS, 30))
                 setVideoSize(width, height)
                 outputFd = contentResolver.openFileDescriptor(uri, "w")
                 setOutputFile(outputFd!!.fileDescriptor)
                 prepare()
             }
+            startupStage = "creating virtual display"
             display = projection!!.createVirtualDisplay("ScreenRecorder", width, height, density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, recorder!!.surface, null, null)
-            startForeground(NOTIFICATION_ID, notification("Recording"), foregroundType)
+                ?: error("Could not create virtual display")
+            startupStage = "starting MediaRecorder"
             recorder!!.start()
             recordingStarted = true
+            startupStage = "recording"
+            update("Recording")
         } catch (error: Exception) {
             android.util.Log.e("RecordingService", "Unable to start recording", error)
             startupFailed = true
@@ -127,7 +137,7 @@ class RecordingService : Service() {
             outputUri = null
             getSystemService(NotificationManager::class.java).notify(
                 NOTIFICATION_ID,
-                failureNotification("Recording failed: ${error.javaClass.simpleName}")
+                failureNotification("Recording failed during $startupStage: ${error.javaClass.simpleName}")
             )
             // Detach the notification so the user can see the failure after the
             // service exits. STOP_FOREGROUND_REMOVE would hide the only clue.
