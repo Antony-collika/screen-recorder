@@ -1,12 +1,16 @@
 package com.example.screenrecorder
 
 import android.os.Bundle
+import android.os.Build
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Toast
 import android.net.Uri
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -29,12 +33,41 @@ data class RecordingConfig(
 class MainActivity : ComponentActivity() {
     private var treeUri: Uri? = null
     private var pendingConfig: RecordingConfig? = null
-    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
-        treeUri = it
-        it?.let { uri -> contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) {
+            pendingConfig = null
+            return@registerForActivityResult
+        }
+        treeUri = uri
+        getPreferences(MODE_PRIVATE).edit().putString(PREF_TREE_URI, uri.toString()).apply()
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Could not keep access to this folder", Toast.LENGTH_SHORT).show()
+        }
+        pendingConfig?.let { launchProjection(it) }
+    }
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingConfig?.let { launchProjection(it) }
+        else Toast.makeText(this, "Notifications are required to control recording", Toast.LENGTH_SHORT).show()
+    }
+
+    private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingConfig?.let { launchProjection(it) }
+        else {
+            pendingConfig = null
+            Toast.makeText(this, "Microphone permission denied", Toast.LENGTH_SHORT).show()
+        }
     }
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val uri = treeUri; val config = pendingConfig
+        val uri = treeUri
+        val config = pendingConfig
+        pendingConfig = null
         if (result.resultCode == Activity.RESULT_OK && uri != null && config != null) {
             val service = Intent(this, RecordingService::class.java).apply {
                 putExtra(RecordingService.EXTRA_RESULT, result.resultCode); putExtra(RecordingService.EXTRA_DATA, result.data)
@@ -46,12 +79,41 @@ class MainActivity : ComponentActivity() {
             startForegroundService(service); Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
         }
     }
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { RecorderApp({ requestRecording(it) }, { folderPicker.launch(null) }) } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        getPreferences(MODE_PRIVATE).getString(PREF_TREE_URI, null)?.let { saved ->
+            treeUri = Uri.parse(saved)
+        }
+        setContent { RecorderApp({ requestRecording(it) }, { folderPicker.launch(null) }) }
+    }
+
     private fun requestRecording(config: RecordingConfig) {
         pendingConfig = config
-        if (treeUri == null) { folderPicker.launch(null); return }
+        if (treeUri == null) {
+            folderPicker.launch(null)
+            return
+        }
+        launchProjection(config)
+    }
+
+    private fun launchProjection(config: RecordingConfig) {
+        pendingConfig = config
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        if ((config.sound == "Microphone" || config.sound == "Device sound + microphone") &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projectionLauncher.launch(manager.createScreenCaptureIntent())
+    }
+
+    companion object {
+        private const val PREF_TREE_URI = "tree_uri"
     }
 }
 
