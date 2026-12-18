@@ -2,6 +2,7 @@ package com.example.screenrecorder
 
 import android.os.Bundle
 import android.os.Build
+import android.os.Parcelable
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -76,7 +77,14 @@ class MainActivity : ComponentActivity() {
                 putExtra(RecordingService.EXTRA_ORIENTATION, config.orientation); putExtra(RecordingService.EXTRA_SOUND, config.sound)
                 putExtra(RecordingService.EXTRA_LOCK_END, config.lockEnd)
             }
-            startForegroundService(service); Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show()
+            try {
+                ContextCompat.startForegroundService(this, service)
+                Toast.makeText(this, "Starting recording…", Toast.LENGTH_SHORT).show()
+            } catch (error: Exception) {
+                Toast.makeText(this, "Could not start recording: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            Toast.makeText(this, "Screen recording was cancelled", Toast.LENGTH_SHORT).show()
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,12 +97,19 @@ class MainActivity : ComponentActivity() {
 
     private fun requestRecording(config: RecordingConfig) {
         pendingConfig = config
-        if (treeUri == null) {
+        if (treeUri == null || !hasPersistedFolderAccess(treeUri!!)) {
+            treeUri = null
+            getPreferences(MODE_PRIVATE).edit().remove(PREF_TREE_URI).apply()
             folderPicker.launch(null)
             return
         }
         launchProjection(config)
     }
+
+    private fun hasPersistedFolderAccess(uri: Uri): Boolean =
+        contentResolver.persistedUriPermissions.any { permission ->
+            permission.uri == uri && permission.isReadPermission && permission.isWritePermission
+        }
 
     private fun launchProjection(config: RecordingConfig) {
         pendingConfig = config
@@ -139,16 +154,16 @@ fun RecorderApp(onRecord: (RecordingConfig) -> Unit, onChooseFolder: () -> Unit)
             Spacer(Modifier.height(28.dp)); Section("RECORDING PARAMETERS")
             Setting("Resolution", "Videos with higher resolution look sharper", resolution, listOf("480p", "720p", "1080p")) { resolution = it }
             Setting("Video quality", "Higher quality means bigger file size", bitrate, listOf("4 Mbps","8 Mbps","16 Mbps","24 Mbps","32 Mbps","64 Mbps","100 Mbps")) { bitrate = it }
-            Setting("Orientation", "Orientation of recorded videos", orientation, listOf("Auto", "Portrait", "Landscape")) { orientation = it }
-            Setting("Sound source", "System sounds or microphone", sound, listOf("No sound", "Device sound", "Microphone", "Device sound + microphone")) { sound = it }
+            Setting("Orientation", "Automatic display orientation", orientation, listOf("Auto")) { orientation = it }
+            Setting("Sound source", "Microphone recording is supported; device audio is not yet available", sound, listOf("No sound", "Microphone")) { sound = it }
             Setting("Frame rate", "Higher frame rates reduce motion blur", fps, listOf("15 fps", "24 fps", "30 fps")) { fps = it }
-            Setting("Area", "Choose what part of the screen to record", area, listOf("Full screen", "Custom area")) { area = it }
-            Toggle("Fixed frame rate", "Recording with a fixed frame rate improves playback", fixed) { fixed = it }
+            Setting("Area", "Full-screen recording is supported", area, listOf("Full screen")) { area = it }
+            Toggle("Fixed frame rate", "The recorder uses a fixed frame rate", fixed) { fixed = it }
             Divider(Modifier.padding(vertical = 18.dp)); Section("RECORDING OPTIONS")
-            Toggle("Lock screen to end", "End recording and save video when the screen is locked", lockEnd) { lockEnd = it }
-            Toggle("Show touch gestures", "Visualize gestures using a white dot", touches) { touches = it }
-            Toggle("Visualize navigation buttons", "Show prompts when pressing Home, Menu, and Back buttons", navigation) { navigation = it }
-            Toggle("Go back to Screen Recorder", "Open Screen Recorder's start page after you stop recording", back) { back = it }
+            Toggle("Lock screen to end", "Stop recording when the screen is locked", lockEnd) { lockEnd = it }
+            Toggle("Show touch gestures", "Not available in this MVP", false) { }
+            Toggle("Visualize navigation buttons", "Not available in this MVP", false) { }
+            Toggle("Go back to Screen Recorder", "The app remains on this screen after recording", false) { }
             Divider(Modifier.padding(vertical = 18.dp))
             Text("SAVE LOCATION", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
             Text(folder, Modifier.padding(vertical = 8.dp), color = Color.Gray)

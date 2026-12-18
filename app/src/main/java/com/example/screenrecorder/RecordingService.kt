@@ -23,6 +23,8 @@ class RecordingService : Service() {
     private var outputFd: android.os.ParcelFileDescriptor? = null
     private var paused = false
     private var recordingStarted = false
+    private var outputUri: Uri? = null
+    private var startupFailed = false
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             stopSelf()
@@ -34,8 +36,26 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         when (intent?.action) {
-            ACTION_PAUSE -> if (!paused) { recorder?.pause(); paused = true; update("Paused") }
-            ACTION_RESUME -> if (paused) { recorder?.resume(); paused = false; update("Recording") }
+            ACTION_PAUSE -> if (!paused && recordingStarted) {
+                try {
+                    recorder?.pause()
+                    paused = true
+                    update("Paused")
+                } catch (error: Exception) {
+                    android.util.Log.e("RecordingService", "Unable to pause recording", error)
+                    update("Pause failed")
+                }
+            }
+            ACTION_RESUME -> if (paused) {
+                try {
+                    recorder?.resume()
+                    paused = false
+                    update("Recording")
+                } catch (error: Exception) {
+                    android.util.Log.e("RecordingService", "Unable to resume recording", error)
+                    update("Resume failed")
+                }
+            }
             ACTION_STOP -> stopSelf()
             else -> if (projection == null) startCapture(intent)
         }
@@ -43,29 +63,38 @@ class RecordingService : Service() {
     }
 
     private fun startCapture(intent: Intent?) {
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA) ?: return stopSelf()
-        val tree = intent.getStringExtra(EXTRA_TREE) ?: return stopSelf()
-        val result = intent.getIntExtra(EXTRA_RESULT, Activity.RESULT_OK)
-        val audioMode = intent.getStringExtra(EXTRA_SOUND) ?: "No sound"
-        val foregroundType = if (Build.VERSION.SDK_INT >= 29 &&
-            (audioMode == "Microphone" || audioMode == "Device sound + microphone")) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else if (Build.VERSION.SDK_INT >= 29) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        } else 0
-        startForeground(NOTIFICATION_ID, notification("Starting"), foregroundType)
-        val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = projectionManager.getMediaProjection(result, data)
-        projection?.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
-        val dm = resources.displayMetrics
-        val target = intent.getStringExtra(EXTRA_WIDTH) ?: "720p"
-        val targetHeight = when (target) { "480p" -> 480; "1080p" -> 1080; else -> 720 }
-        val scale = targetHeight.toFloat() / dm.heightPixels.toFloat()
-        val width = ((dm.widthPixels * scale).toInt() / 2) * 2
-        val height = (targetHeight / 2) * 2
-        val density = dm.densityDpi
-        val uri = createVideoUri(Uri.parse(tree)) ?: return stopSelf()
         try {
+            val data = if (Build.VERSION.SDK_INT >= 33) {
+                intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+            } ?: error("Missing MediaProjection result data")
+            val tree = intent.getStringExtra(EXTRA_TREE)
+                ?: error("Missing save-folder URI")
+            val result = intent.getIntExtra(EXTRA_RESULT, Activity.RESULT_OK)
+            val audioMode = intent.getStringExtra(EXTRA_SOUND) ?: "No sound"
+            val foregroundType = if (Build.VERSION.SDK_INT >= 29 &&
+                (audioMode == "Microphone" || audioMode == "Device sound + microphone")) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else 0
+            startForeground(NOTIFICATION_ID, notification("Starting"), foregroundType)
+            val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = projectionManager.getMediaProjection(result, data)
+                ?: error("MediaProjection was not granted")
+            projection!!.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+            val dm = resources.displayMetrics
+            val target = intent.getStringExtra(EXTRA_WIDTH) ?: "720p"
+            val targetHeight = when (target) { "480p" -> 480; "1080p" -> 1080; else -> 720 }
+            val scale = targetHeight.toFloat() / dm.heightPixels.toFloat()
+            val width = ((dm.widthPixels * scale).toInt() / 2) * 2
+            val height = (targetHeight / 2) * 2
+            val density = dm.densityDpi
+            val uri = createVideoUri(Uri.parse(tree))
+                ?: error("Could not create a video in the selected folder")
+            outputUri = uri
             recorder = MediaRecorder().apply {
                 val audioMode = intent.getStringExtra(EXTRA_SOUND) ?: "No sound"
                 if (audioMode == "Microphone" || audioMode == "Device sound + microphone") {
@@ -74,7 +103,7 @@ class RecordingService : Service() {
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                if (audioMode == "Microphone" || audioMode == "Device sound + microphone") setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                if (audioMode == "Microphone") setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setVideoEncodingBitRate(intent.getIntExtra(EXTRA_BITRATE, 8_000_000))
                 setVideoFrameRate(intent.getIntExtra(EXTRA_FPS, 30))
                 setVideoSize(width, height)
@@ -88,6 +117,25 @@ class RecordingService : Service() {
             recordingStarted = true
         } catch (error: Exception) {
             android.util.Log.e("RecordingService", "Unable to start recording", error)
+            startupFailed = true
+            outputFd?.close()
+            outputFd = null
+            outputUri?.let { uri ->
+                try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { }
+            }
+            outputUri = null
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID,
+                failureNotification("Recording failed: ${error.javaClass.simpleName}")
+            )
+            // Detach the notification so the user can see the failure after the
+            // service exits. STOP_FOREGROUND_REMOVE would hide the only clue.
+            if (Build.VERSION.SDK_INT >= 24) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
             stopSelf()
         }
     }
@@ -101,13 +149,21 @@ class RecordingService : Service() {
         if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Screen recording", NotificationManager.IMPORTANCE_LOW))
     }
     private fun update(text: String) { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text)) }
+    private fun failureNotification(text: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("Screen Recorder")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .build()
+
     private fun notification(text: String): Notification {
         val toggle = PendingIntent.getService(this, 1, Intent(this, RecordingService::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 2, Intent(this, RecordingService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("Screen Recorder").setContentText(text).setOngoing(true).addAction(0, if (paused) "Play" else "Pause", toggle).addAction(0, "Stop", stop).build()
     }
     override fun onDestroy() {
-        if (recordingStarted) {
+        if (recordingStarted && !startupFailed) {
             try { recorder?.stop() } catch (error: Exception) {
                 android.util.Log.e("RecordingService", "Unable to finalize recording", error)
             }
@@ -115,7 +171,12 @@ class RecordingService : Service() {
         recorder?.reset(); recorder?.release(); display?.release()
         projection?.unregisterCallback(projectionCallback)
         projection?.stop()
-        recorder = null; display = null; projection = null; outputFd?.close(); outputFd = null
+        recorder = null; display = null; projection = null
+        outputFd?.close(); outputFd = null
+        outputUri = null
+        recordingStarted = false
+        paused = false
+        if (!startupFailed) stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
     companion object {
