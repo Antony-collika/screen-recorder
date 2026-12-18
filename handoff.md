@@ -493,3 +493,82 @@ Nếu notification xuất hiện nhưng không có file:
 4. Xác nhận MP4 được tạo và mở được.
 5. Sửa các lỗi runtime phát sinh từ kết quả thực tế.
 6. Sau đó mới triển khai floating control và custom area.
+
+
+## 16. Latest continuation status
+
+### MVP scope finalized
+
+The project has been narrowed to a truthful full-screen recording MVP. The active supported scope is:
+
+- Full-screen recording only.
+- MP4/H.264 output.
+- 480p, 720p and 1080p target resolutions.
+- Selectable bitrate and frame rate.
+- No sound or microphone audio.
+- User-selected persistent save folder through `OpenDocumentTree`.
+- MediaProjection consent flow.
+- Foreground recording notification.
+- Pause, resume and stop actions.
+- Cleanup when recording stops or MediaProjection is revoked.
+
+The UI no longer offers unsupported device-audio or custom-area modes. Orientation is restricted to the currently supported Auto mode. Touch gestures, navigation-button visualization and return-to-start-page behavior are visibly marked unavailable rather than presented as working features.
+
+### Final hardening changes
+
+The latest source changes include:
+
+- Android 13+ typed `Parcelable` retrieval for the MediaProjection result.
+- Persisted folder access validation before starting a recording.
+- Pause/resume exception handling.
+- Startup error logging with the `RecordingService` tag.
+- Failure notification when service/recorder startup fails.
+- Cleanup of incomplete output documents if recorder setup fails.
+- Guarded MediaRecorder finalization.
+- Projection callback handling when Android revokes capture.
+- Reset of recorder, projection, pause and startup state during service cleanup.
+- Foreground-service microphone declaration and dynamic microphone service type.
+- Removal of the unused `SYSTEM_ALERT_WINDOW` permission.
+- README updated to match the actual MVP.
+
+### Current validation state
+
+The latest source is considered ready for one consolidated MVP build. It has not been device-validated after the final hardening changes because this workspace cannot build/install on the user's phone.
+
+The next build should be tested with:
+
+- `No sound`
+- `Full screen`
+- `720p`
+- `8 Mbps`
+- `30 fps`
+
+Acceptance sequence:
+
+1. Build a fresh debug APK.
+2. Install it and allow notification permission if requested.
+3. Choose a writable folder again.
+4. Tap Record and accept the Android screen-capture dialog.
+5. Confirm the Screen Recorder notification remains visible.
+6. Record for 5–10 seconds and press Stop.
+7. Confirm the MP4 exists and plays.
+8. Test Pause/Resume and Stop while paused.
+9. Repeat with Microphone after granting microphone permission.
+
+If startup fails, inspect the failure notification and logcat entries filtered by `RecordingService`. The expected failure notification includes the exception class, while logcat contains the full exception.
+
+### Explicitly deferred after MVP
+
+These remain outside the MVP:
+
+- Device audio capture and audio mixing.
+- Custom-area selection and cropping.
+- Floating overlay controls.
+- Touch indicators.
+- Navigation-button visualization.
+- Orientation locking and rotation metadata handling.
+- Lock-screen stop policy.
+- Recording timer.
+- Release signing, privacy policy and Play Store production hardening.
+
+**Current status:** Source-level MVP work finalized; one fresh build and physical-device acceptance test remain before claiming the MVP works end-to-end.

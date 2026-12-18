@@ -64,16 +64,17 @@ class RecordingService : Service() {
 
     private fun startCapture(intent: Intent?) {
         try {
+            val input = intent ?: error("Missing service intent")
             val data = if (Build.VERSION.SDK_INT >= 33) {
-                intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                input.getParcelableExtra(EXTRA_DATA, Intent::class.java)
             } else {
                 @Suppress("DEPRECATION")
-                intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+                input.getParcelableExtra<Intent>(EXTRA_DATA)
             } ?: error("Missing MediaProjection result data")
-            val tree = intent.getStringExtra(EXTRA_TREE)
+            val tree = input.getStringExtra(EXTRA_TREE)
                 ?: error("Missing save-folder URI")
-            val result = intent.getIntExtra(EXTRA_RESULT, Activity.RESULT_OK)
-            val audioMode = intent.getStringExtra(EXTRA_SOUND) ?: "No sound"
+            val result = input.getIntExtra(EXTRA_RESULT, Activity.RESULT_OK)
+            val audioMode = input.getStringExtra(EXTRA_SOUND) ?: "No sound"
             val foregroundType = if (Build.VERSION.SDK_INT >= 29 &&
                 (audioMode == "Microphone" || audioMode == "Device sound + microphone")) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
